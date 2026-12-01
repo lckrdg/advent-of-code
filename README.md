@@ -2,11 +2,30 @@ Trying to do advent of code in rust
 
 enjoy the slop
 
-![Advent of code progress](2025/day_9_10_progress.png)
+![Advent of code progress](2026/progress.png)
 
 ## Day Records
 
 *Note: Timings do not include file I/O*
+
+### 2026
+
+| Day | Part 1   | Part 2  | Time    |
+|-----|----------|---------|---------|
+| 1   | 43117448 | 9623400 | 0ns/0ns |
+| 2   | -        | -       | -/-     |
+| 3   | -        | -       | -/-     |
+| 4   | -        | -       | -/-     |
+| 5   | -        | -       | -/-     |
+| 6   | -        | -       | -/-     |
+| 7   | -        | -       | -/-     |
+| 8   | -        | -       | -/-     |
+| 9   | -        | -       | -/-     |
+| 10  | -        | -       | -/-     |
+| 11  | -        | -       | -/-     |
+| 12  | -        | -       | -/-     |
+
+### 2025
 
 | Day | Part 1           | Part 2           | Time                |
 |-----|------------------|------------------|---------------------|
