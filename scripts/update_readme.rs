@@ -14,19 +14,18 @@ const DEFAULT_PREAMBLE: &str = "*Note: Timings do not include file I/O*";
 #[derive(Parser)]
 #[command(about)]
 struct Args {
+    /// Specific day(s) to run in release mode, write to dayN.md, and update in README.md
+    days: Vec<u32>,
     /// Specific year(s) to update (defaults to current year, or latest YYYY folder)
     #[arg(long = "year")]
     years: Vec<u32>,
     /// Update tables for all YYYY folders in the repo
     #[arg(long)]
     all: bool,
-    /// Execute `cargo run --release --bin dayN-YYYY` instead of reading dayN.md
+    /// Run all days for the target year(s) in release mode and update their dayN.md files
     #[arg(long)]
     run: bool,
-    /// With --run, also update YYYY/dayN/dayN.md (preserving trailing notes)
-    #[arg(long)]
-    save_md: bool,
-    /// Print the updated README.md to stdout without writing it
+    /// Print the updated README.md to stdout without writing any files
     #[arg(long)]
     dry_run: bool,
 }
@@ -98,15 +97,16 @@ fn read_day_md(year_dir: &Path, day: u32) -> DayResult {
     fs::read_to_string(path).map(|s| parse_day_output(&s)).unwrap_or_default()
 }
 
-fn save_day_md(year_dir: &Path, year: u32, day: u32, stdout: &str) {
-    let path = year_dir.join(format!("day{day}/day{day}.md"));
-    let re = Regex::new(r"^\s*[12]\.\s+.+?\s+\([^)]+\)\s*$").unwrap();
-    let notes = fs::read_to_string(&path)
-        .ok()
+fn format_day_md(existing: Option<&str>, year: u32, day: u32, stdout: &str) -> String {
+    let re_res = Regex::new(r"^\s*[12]\.\s+.+?\s+\([^)]+\)\s*$").unwrap();
+    let notes = existing
         .and_then(|s| {
             let lines: Vec<_> = s.lines().collect();
-            let idx = lines.iter().rposition(|l| re.is_match(l))?;
-            let tail = lines[idx + 1..].join("\n").trim().to_string();
+            let start = lines
+                .iter()
+                .rposition(|l| re_res.is_match(l))
+                .or_else(|| lines.iter().position(|l| l.trim_start().starts_with('>')))?;
+            let tail = lines[start + 1..].join("\n").trim().to_string();
             (!tail.is_empty()).then_some(tail)
         })
         .unwrap_or_default();
@@ -119,49 +119,76 @@ fn save_day_md(year_dir: &Path, year: u32, day: u32, stdout: &str) {
         out.push_str(&format!("\n\n{notes}"));
     }
     out.push('\n');
-    if let Err(e) = fs::write(&path, out) {
-        eprintln!("Warning: failed to write {}: {e}", path.display());
-    }
+    out
 }
 
-fn collect_year(root: &Path, year: u32, run: bool, save_md: bool) -> Result<BTreeMap<u32, DayResult>, String> {
+fn run_day(root: &Path, year_dir: &Path, year: u32, day: u32, dry_run: bool) -> Result<DayResult, String> {
+    let bin = format!("day{day}-{year}");
+    eprintln!("Running {bin} (--release)...");
+    let out = Command::new("cargo")
+        .args(["run", "--release", "--quiet", "--bin", &bin])
+        .current_dir(root)
+        .output()
+        .map_err(|e| format!("failed to run `{bin}`: {e}"))?;
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "`{bin}` failed ({}): {}",
+            out.status,
+            err.lines().next().unwrap_or("unknown error")
+        ));
+    }
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if !dry_run {
+        let md_path = year_dir.join(format!("day{day}/day{day}.md"));
+        let existing = fs::read_to_string(&md_path).ok();
+        let md = format_day_md(existing.as_deref(), year, day, &stdout);
+        fs::write(&md_path, md).map_err(|e| format!("failed to write {}: {e}", md_path.display()))?;
+        eprintln!("Updated {year}/day{day}/day{day}.md");
+    }
+    Ok(parse_day_output(&stdout))
+}
+
+fn collect_year(
+    root: &Path,
+    year: u32,
+    run_all: bool,
+    run_days: &BTreeSet<u32>,
+    dry_run: bool,
+) -> Result<BTreeMap<u32, DayResult>, String> {
     let year_dir = root.join(year.to_string());
     if !year_dir.is_dir() {
         return Err(format!("year directory not found: {}", year_dir.display()));
     }
     let days = discover_days(&year_dir);
-    let max_day = days.iter().copied().max().unwrap_or(0).max(DEFAULT_DAYS);
+    for &d in run_days {
+        if !days.contains(&d) {
+            return Err(format!("day folder not found: {year}/day{d}"));
+        }
+    }
 
-    Ok((1..=max_day)
-        .map(|day| {
-            let res = if !days.contains(&day) {
-                DayResult::default()
-            } else if run {
-                let bin = format!("day{day}-{year}");
-                eprintln!("Running {bin} (--release)...");
-                match Command::new("cargo")
-                    .args(["run", "--release", "--quiet", "--bin", &bin])
-                    .current_dir(root)
-                    .output()
-                {
-                    Ok(out) if out.status.success() => {
-                        let stdout = String::from_utf8_lossy(&out.stdout);
-                        if save_md {
-                            save_day_md(&year_dir, year, day, &stdout);
-                        }
-                        parse_day_output(&stdout)
-                    }
-                    _ => {
-                        eprintln!("Warning: `{bin}` failed; falling back to day{day}.md.");
-                        read_day_md(&year_dir, day)
-                    }
+    let max_day = days.iter().copied().max().unwrap_or(0).max(DEFAULT_DAYS);
+    let mut results = BTreeMap::new();
+    for day in 1..=max_day {
+        let res = if !days.contains(&day) {
+            DayResult::default()
+        } else if run_all || run_days.contains(&day) {
+            match run_day(root, &year_dir, year, day, dry_run) {
+                Ok(r) => r,
+                Err(e) if run_days.contains(&day) => return Err(e),
+                Err(e) => {
+                    eprintln!("Warning: {e}. Falling back to day{day}.md.");
+                    read_day_md(&year_dir, day)
                 }
-            } else {
-                read_day_md(&year_dir, day)
-            };
-            (day, res)
-        })
-        .collect())
+            }
+        } else {
+            read_day_md(&year_dir, day)
+        };
+        results.insert(day, res);
+    }
+    Ok(results)
 }
 
 fn render_table(results: &BTreeMap<u32, DayResult>) -> String {
@@ -297,10 +324,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let available = discover_years(&root);
     let targets = target_years(&args, &available)?;
+    let run_days: BTreeSet<u32> = args.days.iter().copied().collect();
 
     let mut updated = BTreeMap::new();
     for &year in &targets {
-        updated.insert(year, render_table(&collect_year(&root, year, args.run, args.save_md)?));
+        let res = collect_year(&root, year, args.run, &run_days, args.dry_run)?;
+        updated.insert(year, render_table(&res));
     }
 
     let readme_path = root.join("README.md");
@@ -326,6 +355,20 @@ mod tests {
         let md = "> cmd\n\n1. 17158 (533μs)\n2. 170449335646486 (539μs)\n\nnotes\n";
         assert_eq!(parse_day_output(md).row(3), ["3", "17158", "170449335646486", "533μs/539μs"]);
         assert_eq!(parse_day_output("1. 42 (12μs)\n").row(1), ["1", "42", "-", "12μs/-"]);
+    }
+
+    #[test]
+    fn formats_day_md_and_preserves_notes() {
+        let stub = "> cargo run --release --bin day2-2026 > 2026/day2/day2.md\n";
+        let md = format_day_md(Some(stub), 2026, 2, "1. 3585 (5μs)\n2. 9999 (10μs)\n");
+        assert_eq!(
+            md,
+            "> cargo run --release --bin day2-2026 > 2026/day2/day2.md\n\n1. 3585 (5μs)\n2. 9999 (10μs)\n"
+        );
+
+        let with_notes = format!("{md}\nFinished in 20m\n");
+        let refreshed = format_day_md(Some(&with_notes), 2026, 2, "1. 3585 (4μs)\n2. 9999 (8μs)\n");
+        assert!(refreshed.ends_with("1. 3585 (4μs)\n2. 9999 (8μs)\n\nFinished in 20m\n"));
     }
 
     #[test]

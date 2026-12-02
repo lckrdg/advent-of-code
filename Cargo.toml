@@ -63,5 +63,13 @@ name = "day1-2026"
 path = "2026/day1/src/main.rs"
 
 [[bin]]
+name = "day2-2026"
+path = "2026/day2/src/main.rs"
+
+[[bin]]
 name = "update-readme"
 path = "scripts/update_readme.rs"
+
+[[bin]]
+name = "setup-day"
+path = "scripts/setup_day.rs"
