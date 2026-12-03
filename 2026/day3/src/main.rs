@@ -137,3 +137,16 @@ fn test2() {
 ";
     assert_eq!(part1(&parse_input(input)), 30);
 }
+
+#[test]
+fn test3() {
+    let input = r"#######
+#######
+#######
+#######
+#######
+#######
+#######
+";
+    assert_eq!(part2(&parse_input(input)), 196);
+}
